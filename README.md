@@ -26,16 +26,26 @@ Look for **`VID_1E71&PID_2022`** in `InstanceId`: `1E71` is the vendor ID and `2
 
 1. Download **FanControl.NzxtHub-0.1.1.zip** from the [release assets](https://github.com/sceiler/fancontrol-nzxt/releases/tag/v0.1.1) and extract it, or download the DLL directly. The **Source code** archives do not contain the compiled plugin.
 2. Exit **NZXT CAM** from its tray icon and disable its automatic startup. Close any other software controlling the same hub, including Camless, liquidctl or RGB utilities.
-3. Unblock the downloaded DLL. Open PowerShell in the folder containing `FanControl.NzxtHub.dll` and run:
+3. If you trust the download, right-click `FanControl.NzxtHub.dll` → **Properties → General**. Under **Security**, check **Unblock** if shown and click **Apply**. Alternatively, open PowerShell in the folder containing the DLL and run:
 
    ```powershell
    Unblock-File -LiteralPath '.\FanControl.NzxtHub.dll'
    ```
 
-   Alternatively, right-click the DLL → **Properties → Unblock → Apply**, if shown. [Unblock-File](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/unblock-file) removes the same Windows download block.
+   [Unblock-File](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.utility/unblock-file) removes the same download marker. If Windows still blocks the plugin, see the [known issue with Smart App Control](#known-issue-windows-11-smart-app-control).
 
 4. In Fan Control, choose **Settings → Install plugin** and select the DLL. For manual installation, close Fan Control and stop its service if used, copy the DLL into its `Plugins` folder, then restart.
 5. Find **NZXT Hub Fan 1–5**, with paired RPM sensors. On an idle PC, test each populated port at **70%**, then **100%**, checking RPM and physical fan response before assigning curves. Monitor temperatures while testing.
+
+## Known issue: Windows 11 Smart App Control
+
+Fan Control may start without showing **NZXT Hub Fan 1–5**. Windows 11 Smart App Control can block the unsigned `FanControl.NzxtHub.dll` even after you unblock the download in step 3.
+
+1. Check the Windows Security notification for **Smart App Control**. In Event Viewer, go to **Applications and Services Logs → Microsoft → Windows → CodeIntegrity → Operational**. Look for [event 3077](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/event-id-explanations) naming `FanControl.exe` and `FanControl.NzxtHub.dll` at startup. This event confirms an application control block. Other policies can also cause it.
+2. If Smart App Control is responsible, [Microsoft provides no per-file exception](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions). To keep it on, close Fan Control, stop its service if used and control the hub with NZXT CAM instead.
+3. If you choose to disable Smart App Control, go to **Windows Security → App & browser control → Smart App Control settings → Off**. **This reduces protection for the entire PC.** Whether you can turn it back on without resetting Windows depends on your device and Windows version. Close CAM before restarting Fan Control and its service. Verify RPM and physical fan response before relying on your curves.
+
+If Smart App Control is already off, check [Troubleshooting](#troubleshooting) and the event's policy details before changing any other settings.
 
 ## Update or remove
 
@@ -47,7 +57,7 @@ Look for **`VID_1E71&PID_2022`** in `InstanceId`: `1E71` is the vendor ID and `2
 
 | Symptom | What to check |
 | --- | --- |
-| Plugin does not appear | Unblock the DLL, check it is in `Plugins`, and restart Fan Control and its service. Use x64 Fan Control. |
+| Plugin does not appear | Check [Windows download blocking](#install) and [Smart App Control](#known-issue-windows-11-smart-app-control). Verify the DLL is in `Plugins`, use x64 Fan Control and restart Fan Control and its service. |
 | Hub is not detected | Confirm `VID_1E71&PID_2022`, check USB/power connections and close competing control software. After attaching a hub, use **Refresh sensors detection**. |
 | RPM is unavailable or controls do not respond | Empty ports have no reading. For connected fans, check the logs below before calibrating or assigning curves. |
 | Controls change after moving the hub | Without a serial number, sensor IDs use the USB path. Moving the hub to another USB port can change them. |
