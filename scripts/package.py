@@ -1,6 +1,7 @@
 """Package only this plugin and its documentation, never the host's DLLs."""
 import hashlib
 from pathlib import Path
+import xml.etree.ElementTree as ET
 import zipfile
 
 root = Path(__file__).resolve().parents[1]
@@ -9,7 +10,10 @@ if not plugin.is_file():
     raise SystemExit("Run dotnet build -c Release first.")
 dest = root / "dist"
 dest.mkdir(exist_ok=True)
-archive = dest / "FanControl.NzxtHub-0.1.1.zip"
+version = ET.parse(root / "Directory.Build.props").findtext("PropertyGroup/Version")
+if not version or not all(part.isdecimal() for part in version.split(".")):
+    raise SystemExit("Expected a numeric project version.")
+archive = dest / f"FanControl.NzxtHub-{version}.zip"
 with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
     bundle.write(plugin, plugin.name)
     bundle.write(root / "README.md", "README.md")

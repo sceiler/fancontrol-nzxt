@@ -16,6 +16,7 @@ public sealed class NzxtHubPlugin : IPlugin2
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly List<HubWorker> workers = new List<HubWorker>();
     private bool loaded;
+    private PowerNotifications? power;
 
     public string Name => "NZXT Control Hub";
 
@@ -67,6 +68,7 @@ public sealed class NzxtHubPlugin : IPlugin2
     {
         if (loaded) return;
         loaded = true;
+        if (workers.Count > 0) power = new PowerNotifications(workers.ToArray(), Log);
         foreach (var worker in workers)
         {
             for (var port = 0; port < worker.Model.PortCount; port++)
@@ -90,6 +92,8 @@ public sealed class NzxtHubPlugin : IPlugin2
     public void Close()
     {
         foreach (var worker in workers) worker.RequestStop();
+        power?.Dispose();
+        power = null;
         foreach (var worker in workers) worker.Join();
         workers.Clear();
         loaded = false;
