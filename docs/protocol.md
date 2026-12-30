@@ -41,6 +41,14 @@ Accept only a complete `67 02` report:
 
 The liquidctl Control Hub test includes a captured **`67 01`** packet but rewrites its prefix to `67 02` in its test. That does not prove the two layouts are interchangeable. This implementation **rejects `67 01`** and waits for the periodic `67 02` report used by both upstream drivers. A firmware that never provides it requires actual report evidence before extending the parser.
 
+## Connection recovery in 0.1.2
+
+The worker subscribes to [Windows suspend and resume notifications](https://learn.microsoft.com/en-us/windows/win32/api/powerbase/nf-powerbase-powerregistersuspendresumenotification). The callback signals the worker without performing USB I/O. The worker closes the current session on suspend and waits two seconds on resume. Duplicate resume notifications are ignored. If registration fails, the plugin logs the error and continues with ordinary USB recovery.
+
+The first valid report has a six-second deadline. Once a session has valid telemetry, three seconds without another valid report triggers a disconnect. The log distinguishes empty reads from rejected reports. Reconnect attempts wait 1, 2, 4 and then 5 seconds, resetting after a stable session. No target is sent on a new connection until a valid report arrives.
+
+After a normal duty write below 100% times out, the worker checks the latest targets and safety limits again after the next read. A second failure closes the session. Reset and full-speed requests bypass this retry. When closing an authenticated session, the worker attempts full speed on each managed port independently.
+
 ## Fallback limits
 
 No source inspected documents an automatic/BIOS hand-back command or a stored thermal curve for this hub. Reset and clean shutdown therefore use 100% on previously claimed ports. A software watchdog cannot protect against process termination, power loss or an unusable USB connection. The hub's own behavior in those scenarios must be checked on hardware; no autonomous recovery is claimed.
@@ -51,5 +59,5 @@ No source inspected documents an automatic/BIOS hand-back command or a stored th
 - Hardware: NZXT Control Hub, Windows hardware ID `VID_1E71&PID_2022`, five fan ports.
 - The maintainer confirmed on 2026-10-27 that the plugin works and controls fans on their hardware.
 - Fan Control V284 previously reported input/output HID capacities of 512 bytes. Version 0.1.1 fixes the earlier discovery rejection and undersized read buffer.
-- Build references are pinned to Fan Control V284. The firmware version and current host version were not supplied with the working-hardware confirmation.
+- The firmware version and current host version were not supplied with the original working-hardware confirmation. The V291 reference update and simulated recovery tests in 0.1.2 do not verify physical sleep/resume behavior.
 - This records the maintainer's hardware confirmation, rather than inferring operation from automated tests. Separate results for fan-port isolation, reset, shutdown and sleep/resume were not supplied.

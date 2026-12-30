@@ -113,6 +113,17 @@ internal sealed class HubState
         }
     }
 
+    internal bool HostStalled(TimeSpan now)
+    {
+        lock (gate) return now - heartbeat >= HostTimeout;
+    }
+
+    internal void WriteUncertain(int port)
+    {
+        // A timed-out transfer may have reached the hub. Reassert even a reverted target.
+        lock (gate) channels[port].Sent = null;
+    }
+
     internal IReadOnlyList<DutyCommand> Pending(TimeSpan now, bool stopping = false)
     {
         lock (gate)

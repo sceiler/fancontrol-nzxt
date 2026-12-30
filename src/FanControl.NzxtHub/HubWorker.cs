@@ -10,12 +10,14 @@ internal sealed class HubWorker
     private readonly Func<TimeSpan> clock;
     private readonly Action<string> log;
     private readonly HubModel model;
-    private readonly ManualResetEvent stop = new ManualResetEvent(false);
+    internal static readonly TimeSpan InitialTimeout = TimeSpan.FromSeconds(6);
+    internal static readonly TimeSpan ResumeDelay = TimeSpan.FromSeconds(2);
+    private volatile int powerGeneration; // odd while suspended, even while awake
     private readonly Thread thread;
     private readonly object lifecycle = new object();
     private bool started;
-    private bool stopped;
-    private bool disposed;
+    private volatile bool stopped;
+
     private IHubTransport? active;
 
     internal string Id { get; }
@@ -49,7 +51,7 @@ internal sealed class HubWorker
         lock (lifecycle)
         {
             stopped = true;
-            if (!disposed) stop.Set();
+            Monitor.PulseAll(lifecycle);
         }
     }
 
@@ -59,8 +61,7 @@ internal sealed class HubWorker
         {
             if (!started)
             {
-                if (!disposed) stop.Dispose();
-                disposed = true;
+                stopped = true;
                 return;
             }
         }
@@ -70,95 +71,183 @@ internal sealed class HubWorker
             try { Volatile.Read(ref active)?.Dispose(); }
             catch (Exception error) { log("USB close failed: " + error.Message); }
         }
-        // The worker disposes its wait handle, including after a delayed exit.
     }
+
+    internal void SetSuspended(bool suspended)
+    {
+        lock (lifecycle)
+        {
+            // Windows can send both automatic and user-initiated resume events.
+            if (stopped || ((powerGeneration & 1) != 0) == suspended) return;
+            powerGeneration++;
+            Monitor.PulseAll(lifecycle);
+        }
+    }
+
+    private bool Interrupted(int generation) => stopped || generation != powerGeneration;
+
+    private bool Wait(int generation, TimeSpan delay)
+    {
+        lock (lifecycle)
+        {
+            if (!Interrupted(generation)) Monitor.Wait(lifecycle, delay);
+            return Interrupted(generation);
+        }
+    }
+
+    internal static int RetrySeconds(int failures) => failures <= 1 ? 1 : failures == 2 ? 2 : failures == 3 ? 4 : 5;
 
     private void Run()
     {
-        string? lastError = null;
-        try
+        var generation = 0;
+        var failures = 0;
+        while (!stopped)
         {
-            while (!stop.WaitOne(0))
+            if (generation != powerGeneration)
             {
-                IHubTransport? transport = null;
-                try
+                generation = powerGeneration;
+                if ((generation & 1) != 0)
                 {
-                    transport = open();
-                    Volatile.Write(ref active, transport);
-                    State.Disconnected();
-                    if (stop.WaitOne(0)) break;
-                    foreach (var report in Protocol.Initialize()) transport.Write(report);
-                    log("Fan-report initialization sent; waiting for 67 02 status.");
-                    var lastValid = clock();
-                    var receivedStatus = false;
-                    // Read a complete HID report even when its advertised maximum
-                    // is larger than the 64-byte fan-status payload.
-                    var buffer = new byte[transport.InputReportLength];
-                    while (!stop.WaitOne(0))
-                    {
-                        var length = transport.Read(buffer);
-                        var now = clock();
-                        if (length > 0 && State.Accept(buffer, length, now))
-                        {
-                            lastValid = now;
-                            if (!receivedStatus)
-                                log("Received first valid fan status (" + length + " bytes).");
-                            receivedStatus = true;
-                            if (lastError != null) log("NZXT Control Hub connection recovered.");
-                            lastError = null;
-                        }
-                        WritePending(transport, now, false);
-                        if (now - lastValid >= HubState.StaleAfter)
-                            throw new IOException("No valid NZXT fan status for 3 seconds; reconnecting.");
-                        // Bound malformed-report floods as well as a fake transport
-                        // that returns immediately; normal HID reads already wait.
-                        stop.WaitOne(10);
-                    }
+                    log("Windows suspend: USB polling paused.");
+                    Wait(generation, Timeout.InfiniteTimeSpan);
+                    continue;
                 }
-                catch (Exception error)
-                {
-                    if (lastError != error.Message)
-                    {
-                        log(error.Message);
-                        lastError = error.Message;
-                    }
-                }
-                finally
-                {
-                    if (transport != null)
-                    {
-                        // Only channels previously claimed by Fan Control are
-                        // touched. Each is attempted even if another write fails.
-                        foreach (var command in State.Pending(clock(), stopping: true))
-                        {
-                            try { transport.Write(Protocol.SetDuty(model, command.Port, 100)); }
-                            catch (Exception error) { log("Could not set fan " + (command.Port + 1) + " to 100%: " + error.Message); }
-                        }
-                        try { transport.Dispose(); }
-                        catch (Exception error) { log("USB dispose failed: " + error.Message); }
-                    }
-                    Volatile.Write(ref active, null);
-                    State.Disconnected();
-                }
-                if (stop.WaitOne(TimeSpan.FromSeconds(5))) break;
+                failures = 0;
+                log("Windows resume: waiting 2 seconds before reopening USB.");
+                if (Wait(generation, ResumeDelay)) continue;
             }
-        }
-        finally
-        {
-            lock (lifecycle)
+
+            IHubTransport? transport = null;
+            var phase = "open";
+            try
             {
-                stop.Dispose();
-                disposed = true;
+                transport = open();
+                Volatile.Write(ref active, transport);
+                foreach (var report in Protocol.Initialize())
+                {
+                    if (Interrupted(generation)) break;
+                    phase = "initialization write " + report[0].ToString("X2");
+                    transport.Write(report);
+                }
+                if (!Interrupted(generation))
+                {
+                    phase = "polling";
+                    Poll(transport, generation, ref failures);
+                }
             }
+            catch (Exception error)
+            {
+                log("USB " + phase + " failed (" + error.GetType().Name + "): " + error.Message);
+            }
+            finally
+            {
+                if (transport != null) CloseTransport(transport);
+                Volatile.Write(ref active, null);
+            }
+            if (Interrupted(generation)) continue;
+            var seconds = RetrySeconds(++failures);
+            log("Reconnecting in " + seconds + " s (attempt " + failures + ").");
+            Wait(generation, TimeSpan.FromSeconds(seconds));
         }
     }
 
-    private void WritePending(IHubTransport transport, TimeSpan now, bool stopping)
+    private void Poll(IHubTransport transport, int generation, ref int failures)
     {
-        foreach (var command in State.Pending(now, stopping))
+        log("Fan-report initialization sent; waiting for 67 02 status.");
+        var start = clock();
+        var lastValid = start;
+        var received = false;
+        var retrying = false;
+        var stalled = false;
+        var empty = 0;
+        var rejected = 0;
+        var lastRejected = "none";
+        var buffer = new byte[transport.InputReportLength];
+        while (!Interrupted(generation))
         {
-            transport.Write(Protocol.SetDuty(model, command.Port, command.Duty));
-            State.Sent(command, now);
+            int length;
+            try { length = transport.Read(buffer); }
+            catch (Exception error) { throw new IOException("HID read failed: " + error.Message, error); }
+            if (Interrupted(generation)) return;
+            var now = clock();
+            if (length > 0 && State.Accept(buffer, length, now))
+            {
+                if (!received)
+                {
+                    log("Received first valid fan status (" + length + " bytes) after " +
+                        (int)(now - start).TotalMilliseconds + " ms.");
+                    if (failures != 0) log("NZXT Control Hub connection recovered.");
+                    received = true;
+                }
+                lastValid = now;
+                empty = rejected = 0;
+                lastRejected = "none";
+            }
+            else
+            {
+                if (length <= 0) empty++;
+                else
+                {
+                    rejected++;
+                    lastRejected = length + " bytes, prefix " + BitConverter.ToString(buffer, 0,
+                        Math.Min(2, Math.Min(length, buffer.Length)));
+                }
+                var timeout = received ? HubState.StaleAfter : InitialTimeout;
+                if (now - lastValid >= timeout)
+                    throw new IOException((received ? "Fan status stale" : "No initial fan status") +
+                        " after " + timeout.TotalSeconds + " s; empty reads=" + empty +
+                        ", rejected reports=" + rejected + ", last rejected=" + lastRejected + ".");
+            }
+
+            if (received)
+            {
+                var hostStalled = State.HostStalled(now);
+                if (hostStalled != stalled)
+                    log(hostStalled ? "Host heartbeat missing for 5 s; defaulting managed fans to 100%." :
+                        "Host heartbeat recovered.");
+                stalled = hostStalled;
+                retrying = WritePending(transport, generation, retrying);
+                if (!retrying && now - start >= TimeSpan.FromSeconds(10)) failures = 0;
+            }
+            Wait(generation, TimeSpan.FromMilliseconds(10));
         }
+    }
+
+    private bool WritePending(IHubTransport transport, int generation, bool retrying)
+    {
+        foreach (var command in State.Pending(clock()))
+        {
+            if (Interrupted(generation)) return false;
+            try { transport.Write(Protocol.SetDuty(model, command.Port, command.Duty)); }
+            catch (TimeoutException) when (!retrying && !command.Release && command.Duty < 100)
+            {
+                // Recompute targets and watchdogs on the next read, never replay a stale batch.
+                State.WriteUncertain(command.Port);
+                log("Duty write timed out on fan " + (command.Port + 1) + "; retrying once after next read.");
+                return true;
+            }
+            catch (Exception error)
+            {
+                throw new IOException("Duty write failed on fan " + (command.Port + 1) + ": " + error.Message, error);
+            }
+            State.Sent(command, clock());
+        }
+        if (retrying) log("Duty update recovered without reconnecting.");
+        return false;
+    }
+
+    private void CloseTransport(IHubTransport transport)
+    {
+        var commands = State.Pending(clock(), stopping: true);
+        State.Disconnected();
+        if (commands.Count > 0)
+            log("Closing USB session; requesting 100% on " + commands.Count + " managed port(s).");
+        foreach (var command in commands)
+        {
+            try { transport.Write(Protocol.SetDuty(model, command.Port, 100)); }
+            catch (Exception error) { log("Could not set fan " + (command.Port + 1) + " to 100%: " + error.Message); }
+        }
+        try { transport.Dispose(); }
+        catch (Exception error) { log("USB dispose failed: " + error.Message); }
     }
 }

@@ -11,10 +11,13 @@ public sealed class WorkerTests
         internal readonly BlockingCollection<byte[]> Reads = new();
         internal volatile bool Disposed;
         internal volatile bool FailReads;
+        internal Action<byte[]>? BeforeWrite;
+        internal int ReadCount;
         public int InputReportLength { get; init; } = 64;
 
         public int Read(byte[] buffer)
         {
+            Interlocked.Increment(ref ReadCount);
             if (FailReads) throw new IOException("Disconnected test hub");
             if (buffer.Length != InputReportLength)
                 throw new IOException($"Read buffer is {buffer.Length} bytes; HID descriptor requires {InputReportLength}.");
@@ -26,6 +29,7 @@ public sealed class WorkerTests
         public void Write(byte[] report)
         {
             if (Disposed || FailReads) throw new IOException("Disconnected test hub");
+            BeforeWrite?.Invoke(report);
             Writes.Enqueue((byte[])report.Clone());
         }
 
@@ -137,5 +141,208 @@ public sealed class WorkerTests
     {
         Assert.Equal(typeof(NzxtHubPlugin), Assert.Single(typeof(NzxtHubPlugin).Assembly.GetExportedTypes()));
         Assert.True(typeof(IPlugin2).IsAssignableFrom(typeof(NzxtHubPlugin)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DutyTimeoutRechecksTargetAndOnlyRepeatedFailureDisconnects(bool repeated)
+    {
+        var link = new FakeTransport();
+        link.Reads.Add(ProtocolTests.Status());
+        var logs = new ConcurrentQueue<string>();
+        var worker = new HubWorker("test", ProtocolTests.Model, () => link, () => TimeSpan.Zero, logs.Enqueue);
+        var attempts = 0;
+        link.BeforeWrite = report =>
+        {
+            if (report[0] != 0x62 || report[3] == 100) return;
+            if (++attempts == 1 || repeated)
+            {
+                worker.State.Set(0, 55);
+                throw new TimeoutException("simulated write");
+            }
+        };
+        worker.State.Set(0, 40);
+        worker.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => repeated ? link.Disposed :
+                link.Writes.Any(r => r[0] == 0x62), 2000));
+            Assert.Equal(2, attempts);
+            var duty = Assert.Single(link.Writes, r => r[0] == 0x62);
+            Assert.Equal(repeated ? 100 : 55, duty[3]);
+            Assert.Equal(repeated, worker.State.Read(0, TimeSpan.Zero) == null);
+            Assert.Contains(logs, entry => entry.Contains("retrying once"));
+        }
+        finally { worker.RequestStop(); worker.Join(); }
+    }
+
+    [Fact]
+    public void StaleStatusDuringRetryNeverReplaysTheLowerDuty()
+    {
+        var link = new FakeTransport();
+        link.Reads.Add(ProtocolTests.Status());
+        var ms = 0;
+        var worker = new HubWorker("test", ProtocolTests.Model, () => link,
+            () => TimeSpan.FromMilliseconds(Volatile.Read(ref ms)), _ => { });
+        var attempts = 0;
+        link.BeforeWrite = report =>
+        {
+            if (report[0] == 0x62 && ++attempts == 1)
+            {
+                Volatile.Write(ref ms, 3000);
+                throw new TimeoutException();
+            }
+        };
+        worker.State.Set(0, 40);
+        worker.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => link.Disposed, 2000));
+            Assert.Equal(100, Assert.Single(link.Writes, r => r[0] == 0x62)[3]);
+        }
+        finally { worker.RequestStop(); worker.Join(); }
+    }
+
+    [Fact]
+    public void LateFirstReportGetsExtraTimeButActiveTelemetryStillExpiresAtThreeSeconds()
+    {
+        var link = new FakeTransport();
+        var logs = new ConcurrentQueue<string>();
+        var ms = 0;
+        var worker = new HubWorker("test", ProtocolTests.Model, () => link,
+            () => TimeSpan.FromMilliseconds(Volatile.Read(ref ms)), logs.Enqueue);
+        worker.State.Set(0, 40);
+        worker.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref link.ReadCount) >= 1, 2000));
+            Volatile.Write(ref ms, 4000);
+            link.Reads.Add(new byte[64]);
+            link.Reads.Add(ProtocolTests.Status());
+            Assert.True(SpinWait.SpinUntil(() => link.Writes.Any(r => r[0] == 0x62 && r[3] == 40), 2000));
+            worker.State.Heartbeat(TimeSpan.FromSeconds(7));
+            Volatile.Write(ref ms, 7000);
+            Assert.True(SpinWait.SpinUntil(() => link.Disposed, 2000));
+            Assert.Null(worker.State.Read(0, TimeSpan.FromSeconds(7)));
+            Assert.Equal(100, link.Writes.Last()[3]);
+            Assert.Contains(logs, line => line.Contains("Fan status stale"));
+        }
+        finally { worker.RequestStop(); worker.Join(); }
+    }
+
+    [Fact]
+    public void MissingInitialReportLogsRejectedPrefixWithoutWritingDuty()
+    {
+        var link = new FakeTransport();
+        var logs = new ConcurrentQueue<string>();
+        var ms = 0;
+        var worker = new HubWorker("test", ProtocolTests.Model, () => link,
+            () => TimeSpan.FromMilliseconds(Volatile.Read(ref ms)), logs.Enqueue);
+        worker.State.Set(0, 40);
+        link.Reads.Add(new byte[] { 0x67, 0x01 });
+        worker.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => Volatile.Read(ref link.ReadCount) >= 2, 2000));
+            Volatile.Write(ref ms, 6000);
+            Assert.True(SpinWait.SpinUntil(() => link.Disposed, 2000));
+            Assert.DoesNotContain(link.Writes, r => r[0] == 0x62);
+            Assert.Contains(logs, line => line.Contains("No initial fan status") && line.Contains("67-01"));
+        }
+        finally { worker.RequestStop(); worker.Join(); }
+    }
+
+    [Fact]
+    public void SuspendClosesAndResumeWaitsForFreshStatusBeforeReplayingDuty()
+    {
+        var first = new FakeTransport();
+        var second = new FakeTransport();
+        var opens = 0;
+        var logs = new ConcurrentQueue<string>();
+        var worker = new HubWorker("test", ProtocolTests.Model,
+            () => Interlocked.Increment(ref opens) == 1 ? first : second, () => TimeSpan.Zero, logs.Enqueue);
+        first.Reads.Add(ProtocolTests.Status());
+        worker.State.Set(0, 40);
+        worker.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => first.Writes.Any(r => r[3] == 40), 2000));
+            worker.SetSuspended(true);
+            Assert.True(SpinWait.SpinUntil(() => first.Disposed, 2000));
+            Assert.Equal(100, first.Writes.Last()[3]);
+            Assert.Null(worker.State.Read(0, TimeSpan.Zero));
+            worker.SetSuspended(false);
+            worker.SetSuspended(false);
+            Assert.False(SpinWait.SpinUntil(() => Volatile.Read(ref opens) > 1, 250));
+            Assert.True(SpinWait.SpinUntil(() => second.Writes.Count >= 2, 4000));
+            Assert.DoesNotContain(second.Writes, r => r[0] == 0x62);
+            second.Reads.Add(ProtocolTests.Status());
+            Assert.True(SpinWait.SpinUntil(() => second.Writes.Any(r => r[3] == 40), 2000));
+            Assert.Single(logs, line => line.Contains("Windows resume"));
+        }
+        finally { worker.RequestStop(); worker.Join(); }
+    }
+
+    [Fact]
+    public void FullSpeedTimeoutImmediatelyAttemptsEveryOwnedPortBeforeClosing()
+    {
+        var link = new FakeTransport();
+        link.Reads.Add(ProtocolTests.Status());
+        var logs = new ConcurrentQueue<string>();
+        link.BeforeWrite = report =>
+        {
+            if (report[0] == 0x62 && report[2] == 1) throw new TimeoutException();
+        };
+        var worker = new HubWorker("test", ProtocolTests.Model, () => link, () => TimeSpan.Zero, logs.Enqueue);
+        worker.State.Set(0, 100);
+        worker.State.Set(3, 40);
+        worker.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => link.Disposed, 2000));
+            Assert.DoesNotContain(logs, entry => entry.Contains("retrying once"));
+            Assert.Contains(logs, entry => entry.Contains("Could not set fan 1"));
+            var fallback = Assert.Single(link.Writes, r => r[0] == 0x62);
+            Assert.Equal(8, fallback[2]);
+            Assert.Equal(100, fallback[6]);
+        }
+        finally { worker.RequestStop(); worker.Join(); }
+    }
+
+    [Fact]
+    public void StopInterruptsSuspendedWorkerWithoutReopeningUsb()
+    {
+        var opens = 0;
+        var logs = new ConcurrentQueue<string>();
+        var worker = new HubWorker("test", ProtocolTests.Model, () =>
+        {
+            Interlocked.Increment(ref opens);
+            return new FakeTransport();
+        }, () => TimeSpan.Zero, logs.Enqueue);
+        worker.SetSuspended(true);
+        worker.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => logs.Any(l => l.Contains("suspend")), 2000));
+        }
+        finally { worker.RequestStop(); worker.Join(); }
+        Assert.Equal(0, opens);
+        Assert.DoesNotContain(logs, line => line.Contains("did not stop"));
+    }
+
+    [Fact]
+    public void ReconnectDelayIsCapped()
+    {
+        Assert.Equal(new[] { 1, 2, 4, 5, 5 }, Enumerable.Range(1, 5).Select(HubWorker.RetrySeconds));
+    }
+
+    [Fact]
+    public void CanSubscribeAndUnsubscribeOnWindowsWithoutOpeningHardware()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var errors = new List<string>();
+        using (new PowerNotifications(Array.Empty<HubWorker>(), errors.Add)) { }
+        Assert.Empty(errors);
     }
 }

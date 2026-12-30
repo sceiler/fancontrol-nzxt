@@ -2,10 +2,12 @@
 
 A [Fan Control](https://github.com/Rem0o/FanControl.Releases) plugin for the **NZXT Control Hub**. Provides speed control and paired RPM readings for all five fan ports. Fan Control manages your curves, temperature sources and profiles.
 
+[Changelog](https://github.com/sceiler/fancontrol-nzxt/blob/main/CHANGELOG.md) · [Latest release](https://github.com/sceiler/fancontrol-nzxt/releases/latest)
+
 ## Compatibility
 
 - **Controller:** NZXT Control Hub, USB ID `1E71:2022`. Other NZXT controllers and Kraken coolers are not supported.
-- **Host:** Windows, x64 Fan Control. Built against the V284 plugin API, targeting .NET Standard 2.0.
+- **Host:** Windows, x64 Fan Control. Built against the V291 plugin API, targeting .NET Standard 2.0.
 - **Scope:** Fan speed control only; no RGB control. Fans sharing a port also share its speed setting.
 
 Fan control has been confirmed on the maintainer's hub. See the [hardware verification record](docs/protocol.md#hardware-verification-record) for details and remaining checks. NZXT CAM, Camless, liquidctl and Python are not required to run the plugin.
@@ -24,7 +26,7 @@ Look for **`VID_1E71&PID_2022`** in `InstanceId`: `1E71` is the vendor ID and `2
 
 ## Install
 
-1. Download **FanControl.NzxtHub-0.1.1.zip** from the [release assets](https://github.com/sceiler/fancontrol-nzxt/releases/tag/v0.1.1) and extract it, or download the DLL directly. The **Source code** archives do not contain the compiled plugin.
+1. Download the **FanControl.NzxtHub** ZIP from the [latest release assets](https://github.com/sceiler/fancontrol-nzxt/releases/latest) and extract it, or download the DLL directly. The **Source code** archives do not contain the compiled plugin.
 2. Exit **NZXT CAM** from its tray icon and disable its automatic startup. Close any other software controlling the same hub, including Camless, liquidctl or RGB utilities.
 3. Right-click `FanControl.NzxtHub.dll` from step 1 and select **Properties → General**. Under **Security**, check **Unblock** if shown and click **Apply**. Alternatively, open PowerShell in the folder containing the DLL and run:
 
@@ -60,6 +62,7 @@ If Smart App Control is already off, check [Troubleshooting](#troubleshooting) a
 | Symptom | What to check |
 | --- | --- |
 | Plugin does not appear | Check [Windows download blocking](#install) and [Smart App Control](#known-issue-windows-11-smart-app-control). Verify the DLL is in `Plugins`, use x64 Fan Control and restart Fan Control and its service. |
+| RPM briefly disappears and fans speed up | Check the logs for a duty write failure, stale status, a restart or a power transition. Record the time and duration of two or three incidents and include the surrounding `[NzxtHub]` lines. |
 | Hub is not detected | Confirm `VID_1E71&PID_2022`, check USB/power connections and close competing control software. After attaching a hub, use **Refresh sensors detection**. |
 | RPM is unavailable or controls do not respond | Empty ports have no reading. For connected fans, check the logs below before calibrating or assigning curves. |
 | Controls change after moving the hub | Without a serial number, sensor IDs use the USB path. Moving the hub to another USB port can change them. |
@@ -69,6 +72,8 @@ Logs are next to `FanControl.exe`: **`log.txt`**, plus **`service_log.txt`** in 
 ## Cooling behavior
 
 The plugin waits for valid fan status before sending speed commands. It attempts **100% speed on managed ports** when a control is disabled/reset, during clean shutdown, or when its running worker detects stale telemetry or a stalled host. Unmanaged ports are left alone.
+
+Starting with 0.1.2, the plugin allows up to six seconds for the first valid reading. During operation the three-second stale reading and five-second host heartbeat limits still apply. A single timeout on a normal duty write below 100% gets one retry after the next read. On suspend, the worker attempts full speed on managed ports and closes the USB connection. After resume it waits two seconds before reopening the hub and waits for fresh readings before applying targets.
 
 **A process crash or broken USB connection can leave the hub at its last speed.** Full-speed fallback is best effort; the plugin does not restore an autonomous fan curve. See [protocol and fallback details](docs/protocol.md).
 
@@ -83,9 +88,11 @@ dotnet test -c Release
 python3 scripts/package.py
 ```
 
-The .NET SDK compiles the C# plugin to `src/FanControl.NzxtHub/bin/Release/netstandard2.0/FanControl.NzxtHub.dll`. The packaging script creates `dist/FanControl.NzxtHub-0.1.1.zip` and its SHA-256 checksum.
+The .NET SDK compiles the C# plugin to `src/FanControl.NzxtHub/bin/Release/netstandard2.0/FanControl.NzxtHub.dll`. The packaging script creates `dist/FanControl.NzxtHub-0.1.2.zip` and its SHA-256 checksum.
 
-Build references are downloaded from a pinned official Fan Control V284 archive and hash-checked. Fan Control supplies `FanControl.Plugins.dll` and `HidSharp.dll` at runtime; neither is redistributed. Tests cover protocol, session and SDK behavior without Windows or hardware; they do not establish hardware compatibility.
+Build references come from a hash-checked Fan Control V291 archive. Fan Control supplies `FanControl.Plugins.dll` and `HidSharp.dll` at runtime. Neither is redistributed.
+
+[Fan Control compatibility](https://github.com/sceiler/fancontrol-nzxt/actions/workflows/compatibility.yml) builds and tests against the pinned and latest stable .NET 10 host references daily, on pull requests, on pushes to the default branch and on manual runs. To check a new host locally, run `python3 scripts/prepare_references.py --latest` before building. Run the same script without the flag to restore the pins before packaging. The tests simulate hub traffic and do not establish hardware compatibility.
 
 ## Credits and license
 
