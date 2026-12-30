@@ -26,7 +26,7 @@ Look for **`VID_1E71&PID_2022`** in `InstanceId`: `1E71` is the vendor ID and `2
 
 1. Download **FanControl.NzxtHub-0.1.1.zip** from the [release assets](https://github.com/sceiler/fancontrol-nzxt/releases/tag/v0.1.1) and extract it, or download the DLL directly. The **Source code** archives do not contain the compiled plugin.
 2. Exit **NZXT CAM** from its tray icon and disable its automatic startup. Close any other software controlling the same hub, including Camless, liquidctl or RGB utilities.
-3. If you trust the download, right-click `FanControl.NzxtHub.dll` → **Properties → General**. Under **Security**, check **Unblock** if shown and click **Apply**. Alternatively, open PowerShell in the folder containing the DLL and run:
+3. Right-click `FanControl.NzxtHub.dll` from step 1 and select **Properties → General**. Under **Security**, check **Unblock** if shown and click **Apply**. Alternatively, open PowerShell in the folder containing the DLL and run:
 
    ```powershell
    Unblock-File -LiteralPath '.\FanControl.NzxtHub.dll'
@@ -42,8 +42,8 @@ Look for **`VID_1E71&PID_2022`** in `InstanceId`: `1E71` is the vendor ID and `2
 Fan Control may start without showing **NZXT Hub Fan 1–5**. Windows 11 Smart App Control can block the unsigned `FanControl.NzxtHub.dll` even after you unblock the download in step 3.
 
 1. Check the Windows Security notification for **Smart App Control**. In Event Viewer, go to **Applications and Services Logs → Microsoft → Windows → CodeIntegrity → Operational**. Look for [event 3077](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/operations/event-id-explanations) naming `FanControl.exe` and `FanControl.NzxtHub.dll` at startup. This event confirms an application control block. Other policies can also cause it.
-2. If Smart App Control is responsible, [Microsoft provides no per-file exception](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions). To keep it on, close Fan Control, stop its service if used and control the hub with NZXT CAM instead.
-3. If you choose to disable Smart App Control, go to **Windows Security → App & browser control → Smart App Control settings → Off**. **This reduces protection for the entire PC.** Whether you can turn it back on without resetting Windows depends on your device and Windows version. Close CAM before restarting Fan Control and its service. Verify RPM and physical fan response before relying on your curves.
+2. If Smart App Control is responsible, [Microsoft provides no per-file exception](https://support.microsoft.com/en-us/windows/security/threat-malware-protection/smart-app-control-frequently-asked-questions). If you want to keep Smart App Control enabled, you can use NZXT CAM to control the hub instead. Before opening CAM, exit Fan Control and stop the FanControl service if it is running.
+3. If you choose to disable Smart App Control, go to **Windows Security → App & browser control → Smart App Control settings → Off**. **This reduces protection for the entire PC.**
 
 If Smart App Control is already off, check [Troubleshooting](#troubleshooting) and the event's policy details before changing any other settings.
 
