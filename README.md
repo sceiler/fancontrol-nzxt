@@ -2,6 +2,8 @@
 
 A [Fan Control](https://github.com/Rem0o/FanControl.Releases) plugin for the **NZXT Control Hub**. Provides speed control and paired RPM readings for all five fan ports. Fan Control manages your curves, temperature sources and profiles.
 
+[Changelog](https://github.com/sceiler/fancontrol-nzxt/blob/main/CHANGELOG.md) · [Latest release](https://github.com/sceiler/fancontrol-nzxt/releases/latest)
+
 ## Compatibility
 
 - **Controller:** NZXT Control Hub, USB ID `1E71:2022`. Other NZXT controllers and Kraken coolers are not supported.
