@@ -87,6 +87,16 @@ The .NET SDK compiles the C# plugin to `src/FanControl.NzxtHub/bin/Release/netst
 
 Build references are downloaded from a pinned official Fan Control V284 archive and hash-checked. Fan Control supplies `FanControl.Plugins.dll` and `HidSharp.dll` at runtime; neither is redistributed. Tests cover protocol, session and SDK behavior without Windows or hardware; they do not establish hardware compatibility.
 
+## Code signing policy
+
+SignPath Foundation enrollment is pending. Version 0.1.1 is unsigned. Only releases explicitly marked as signed will use the following policy.
+
+- **Committer, reviewer and signing approver** — [@sceiler](https://github.com/sceiler). External contributions require maintainer review. Each release requires manual signing approval.
+- **Scope** — Only the plugin DLL built from reviewed source on GitHub Actions is submitted for signing. Fan Control and its dependencies are excluded.
+- **Privacy** — The plugin communicates with the local USB controller and Fan Control. It collects no telemetry and sends no data over the network.
+
+See the [release signing instructions](docs/signing.md).
+
 ## Credits and license
 
 Created by [Yi Min Yang](https://www.yiminyang.dev/) ([@sceiler](https://github.com/sceiler)), with OpenAI Codex assistance. Inspired by [Camless](https://github.com/kleju13/camless) by @kleju13 and its contributors, with protocol references from Camless and [liquidctl](https://github.com/liquidctl/liquidctl). See [protocol sources and attribution](docs/protocol.md).
